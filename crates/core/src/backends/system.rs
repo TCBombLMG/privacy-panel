@@ -78,9 +78,12 @@ pub fn unit_state(env: &Env, unit: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- portal permission store
 
+#[cfg(unix)]
 const PS_DEST: &str = "org.freedesktop.impl.portal.PermissionStore";
+#[cfg(unix)]
 const PS_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 
+#[cfg(unix)]
 fn ps_proxy() -> Result<zbus::blocking::Proxy<'static>, String> {
     let conn = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
     zbus::blocking::Proxy::new(&conn, PS_DEST, PS_PATH, PS_DEST).map_err(|e| e.to_string())
@@ -88,34 +91,59 @@ fn ps_proxy() -> Result<zbus::blocking::Proxy<'static>, String> {
 
 /// All ids in a permission table.
 pub fn portal_list(table: &str) -> Result<Vec<String>, String> {
-    ps_proxy()?
-        .call::<_, _, Vec<String>>("List", &(table,))
-        .map_err(|e| e.to_string())
+    #[cfg(unix)]
+    {
+        ps_proxy()?
+            .call::<_, _, Vec<String>>("List", &(table,))
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = table;
+        Err("the XDG desktop portal is not available on this system".into())
+    }
 }
 
 /// Permissions per app for one (table, id).
 pub fn portal_lookup(table: &str, id: &str) -> Result<HashMap<String, Vec<String>>, String> {
-    let (perms, _data): (HashMap<String, Vec<String>>, zbus::zvariant::OwnedValue) = ps_proxy()?
-        .call("Lookup", &(table, id))
-        .map_err(|e| e.to_string())?;
-    Ok(perms)
+    #[cfg(unix)]
+    {
+        let (perms, _data): (HashMap<String, Vec<String>>, zbus::zvariant::OwnedValue) = ps_proxy()?
+            .call("Lookup", &(table, id))
+            .map_err(|e| e.to_string())?;
+        Ok(perms)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (table, id);
+        Err("the XDG desktop portal is not available on this system".into())
+    }
 }
 
 pub fn portal_set(table: &str, id: &str, app: &str, perms: Option<&[String]>) -> Result<(), String> {
-    let p = ps_proxy()?;
-    match perms {
-        Some(v) => p
-            .call::<_, _, ()>("SetPermission", &(table, true, id, app, v))
-            .map_err(|e| e.to_string()),
-        None => p
-            .call::<_, _, ()>("DeletePermission", &(table, id, app))
-            .map_err(|e| e.to_string()),
+    #[cfg(unix)]
+    {
+        let p = ps_proxy()?;
+        match perms {
+            Some(v) => p
+                .call::<_, _, ()>("SetPermission", &(table, true, id, app, v))
+                .map_err(|e| e.to_string()),
+            None => p
+                .call::<_, _, ()>("DeletePermission", &(table, id, app))
+                .map_err(|e| e.to_string()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (table, id, app, perms);
+        Err("the XDG desktop portal is not available on this system".into())
     }
 }
 
 // ---------------------------------------------------------------- KDE config change signal
 
 /// Tell running KDE programs that a KConfig key changed (like `kwriteconfig6 --notify`).
+#[cfg(unix)]
 pub fn kconfig_notify(file_name: &str, group: &str, key: &str) {
     let Ok(conn) = zbus::blocking::Connection::session() else {
         return;
@@ -133,6 +161,9 @@ pub fn kconfig_notify(file_name: &str, group: &str, key: &str) {
         );
     }
 }
+
+#[cfg(not(unix))]
+pub fn kconfig_notify(_file_name: &str, _group: &str, _key: &str) {}
 
 #[cfg(test)]
 mod tests {

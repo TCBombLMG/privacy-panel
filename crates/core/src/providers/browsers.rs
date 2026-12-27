@@ -9,10 +9,21 @@ use crate::target::{read_file, Target};
 
 pub fn collect(c: &mut Collector) {
     for fam in MOZ_FAMILIES {
-        mozilla(c, fam);
+        mozilla(c, fam, false);
     }
     for fam in CHROMIUM_FAMILIES {
-        chromium(c, fam);
+        chromium(c, fam, false);
+    }
+}
+
+/// Windows browsers and mail clients: same profile settings, found in the roaming
+/// profile folders and program folders Windows uses.
+pub fn collect_windows(c: &mut Collector) {
+    for fam in MOZ_FAMILIES {
+        mozilla(c, fam, true);
+    }
+    for fam in CHROMIUM_FAMILIES {
+        chromium(c, fam, true);
     }
 }
 
@@ -26,27 +37,48 @@ struct MozFamily {
     desktop: &'static [&'static str],
     processes: &'static [&'static str],
     mail: bool,
+    windows_dirs: &'static [(&'static str, &'static str)],
+    windows_install: &'static [&'static str],
+    windows_processes: &'static [&'static str],
 }
 
 const MOZ_FAMILIES: &[MozFamily] = &[
     MozFamily { id: "firefox", name: "Firefox", icon: "firefox",
         dirs: &[("$XDG_CONFIG_HOME/mozilla/firefox", ""), ("~/.mozilla/firefox", ""), ("~/.var/app/org.mozilla.firefox/.mozilla/firefox", "Flatpak"), ("~/snap/firefox/common/.mozilla/firefox", "Snap")],
-        desktop: &["firefox", "org.mozilla.firefox", "firefox-esr", "firefox_firefox"], processes: &["firefox", "firefox-bin", "firefox-esr"], mail: false },
+        desktop: &["firefox", "org.mozilla.firefox", "firefox-esr", "firefox_firefox"], processes: &["firefox", "firefox-bin", "firefox-esr"], mail: false,
+        windows_dirs: &[("$APPDATA/Mozilla/Firefox", "")],
+        windows_install: &["/Program Files/Mozilla Firefox/firefox.exe", "/Program Files (x86)/Mozilla Firefox/firefox.exe"],
+        windows_processes: &["firefox.exe"] },
     MozFamily { id: "librewolf", name: "LibreWolf", icon: "librewolf",
         dirs: &[("~/.librewolf", ""), ("~/.var/app/io.gitlab.librewolf-community/.librewolf", "Flatpak")],
-        desktop: &["librewolf", "io.gitlab.librewolf-community"], processes: &["librewolf", "librewolf-bin"], mail: false },
+        desktop: &["librewolf", "io.gitlab.librewolf-community"], processes: &["librewolf", "librewolf-bin"], mail: false,
+        windows_dirs: &[("$APPDATA/LibreWolf", "")],
+        windows_install: &["/Program Files/LibreWolf/librewolf.exe", "$LOCALAPPDATA/Programs/LibreWolf/librewolf.exe"],
+        windows_processes: &["librewolf.exe"] },
     MozFamily { id: "floorp", name: "Floorp", icon: "floorp",
         dirs: &[("~/.floorp", ""), ("~/.var/app/one.ablaze.floorp/.floorp", "Flatpak")],
-        desktop: &["floorp", "one.ablaze.floorp"], processes: &["floorp", "floorp-bin"], mail: false },
+        desktop: &["floorp", "one.ablaze.floorp"], processes: &["floorp", "floorp-bin"], mail: false,
+        windows_dirs: &[("$APPDATA/Floorp", "")],
+        windows_install: &["/Program Files/Floorp/floorp.exe", "$LOCALAPPDATA/Programs/Floorp/floorp.exe"],
+        windows_processes: &["floorp.exe"] },
     MozFamily { id: "waterfox", name: "Waterfox", icon: "waterfox",
         dirs: &[("~/.waterfox", ""), ("~/.var/app/net.waterfox.waterfox/.waterfox", "Flatpak")],
-        desktop: &["waterfox", "net.waterfox.waterfox"], processes: &["waterfox", "waterfox-bin"], mail: false },
+        desktop: &["waterfox", "net.waterfox.waterfox"], processes: &["waterfox", "waterfox-bin"], mail: false,
+        windows_dirs: &[("$APPDATA/Waterfox", "")],
+        windows_install: &["/Program Files/Waterfox/waterfox.exe", "$LOCALAPPDATA/Programs/Waterfox/waterfox.exe"],
+        windows_processes: &["waterfox.exe"] },
     MozFamily { id: "zen", name: "Zen Browser", icon: "zen-browser",
         dirs: &[("~/.zen", ""), ("~/.var/app/app.zen_browser.zen/.zen", "Flatpak")],
-        desktop: &["zen", "zen-browser", "app.zen_browser.zen"], processes: &["zen", "zen-bin"], mail: false },
+        desktop: &["zen", "zen-browser", "app.zen_browser.zen"], processes: &["zen", "zen-bin"], mail: false,
+        windows_dirs: &[("$APPDATA/zen", "")],
+        windows_install: &["/Program Files/Zen Browser/zen.exe", "$LOCALAPPDATA/Programs/Zen Browser/zen.exe", "$LOCALAPPDATA/Programs/zen/zen.exe"],
+        windows_processes: &["zen.exe"] },
     MozFamily { id: "thunderbird", name: "Thunderbird", icon: "thunderbird",
         dirs: &[("$XDG_CONFIG_HOME/thunderbird", ""), ("~/.thunderbird", ""), ("~/.var/app/org.mozilla.Thunderbird/.thunderbird", "Flatpak"), ("~/snap/thunderbird/common/.thunderbird", "Snap")],
-        desktop: &["thunderbird", "org.mozilla.Thunderbird", "net.thunderbird.Thunderbird"], processes: &["thunderbird", "thunderbird-bin"], mail: true },
+        desktop: &["thunderbird", "org.mozilla.Thunderbird", "net.thunderbird.Thunderbird"], processes: &["thunderbird", "thunderbird-bin"], mail: true,
+        windows_dirs: &[("$APPDATA/Thunderbird", "")],
+        windows_install: &["/Program Files/Mozilla Thunderbird/thunderbird.exe", "/Program Files (x86)/Mozilla Thunderbird/thunderbird.exe"],
+        windows_processes: &["thunderbird.exe"] },
 ];
 
 /// (pref(s), title, explanation, category, default, recommended). Booleans.
@@ -132,24 +164,27 @@ fn mozilla_profiles(dir: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-fn mozilla(c: &mut Collector, fam: &MozFamily) {
+fn mozilla(c: &mut Collector, fam: &MozFamily, windows: bool) {
+    let dirs = if windows { fam.windows_dirs } else { fam.dirs };
     let mut profiles: Vec<(String, PathBuf)> = Vec::new();
-    for (d, label) in fam.dirs {
+    for (d, label) in dirs {
         for (name, p) in mozilla_profiles(&c.env.expand(d)) {
             let label = if label.is_empty() { format!("Profile: {name}") } else { format!("Profile: {name} ({label})") };
             profiles.push((label, p));
         }
     }
-    let installed = fam.desktop.iter().any(|d| c.inv.has_desktop(d));
+    let installed = fam.desktop.iter().any(|d| c.inv.has_desktop(d))
+        || (windows && fam.windows_install.iter().any(|p| c.env.expand(p).exists()));
     if profiles.is_empty() && !installed {
         return;
     }
-    let mut app = c.known_app(fam.id, fam.name, fam.icon, fam.desktop, fam.processes);
-    if app.desktop_ids.iter().any(|d| d.contains('.')) && app.desktop_ids.len() == 1 {
+    let process_names = if windows { fam.windows_processes } else { fam.processes };
+    let mut app = c.known_app(fam.id, fam.name, fam.icon, fam.desktop, process_names);
+    if !windows && app.desktop_ids.iter().any(|d| d.contains('.')) && app.desktop_ids.len() == 1 {
         app.source = crate::model::AppSource::Flatpak;
     }
     c.app(app);
-    let procs: Vec<String> = fam.processes.iter().map(|s| s.to_string()).collect();
+    let procs: Vec<String> = process_names.iter().map(|s| s.to_string()).collect();
     if profiles.is_empty() {
         c.add(setting(format!("{}.noprofile", fam.id), fam.id, S::Browsers, C::Telemetry, "No profile yet",
             format!("{} has not been started yet, so there are no profile settings to show.", fam.name)).info("Start it once, then refresh"));
@@ -196,69 +231,100 @@ struct ChromiumFamily {
     desktop: &'static [&'static str],
     processes: &'static [&'static str],
     brave: bool,
+    windows_dirs: &'static [(&'static str, &'static str)],
+    windows_install: &'static [&'static str],
+    windows_processes: &'static [&'static str],
 }
 
 const CHROMIUM_FAMILIES: &[ChromiumFamily] = &[
     ChromiumFamily { id: "brave", name: "Brave", icon: "brave-browser",
         dirs: &[("$XDG_CONFIG_HOME/BraveSoftware/Brave-Browser", ""), ("$XDG_CONFIG_HOME/BraveSoftware/Brave-Browser-Beta", "Beta"), ("$XDG_CONFIG_HOME/BraveSoftware/Brave-Browser-Nightly", "Nightly"), ("~/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser", "Flatpak")],
-        desktop: &["brave-browser", "com.brave.Browser", "brave-browser-beta", "brave-browser-nightly", "brave"], processes: &["brave", "brave-browser"], brave: true },
+        desktop: &["brave-browser", "com.brave.Browser", "brave-browser-beta", "brave-browser-nightly", "brave"], processes: &["brave", "brave-browser"], brave: true,
+        windows_dirs: &[("$LOCALAPPDATA/BraveSoftware/Brave-Browser", ""), ("$LOCALAPPDATA/BraveSoftware/Brave-Browser-Beta", "Beta"), ("$LOCALAPPDATA/BraveSoftware/Brave-Browser-Nightly", "Nightly")],
+        windows_install: &["/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe", "/Program Files (x86)/BraveSoftware/Brave-Browser/Application/brave.exe", "$LOCALAPPDATA/BraveSoftware/Brave-Browser/Application/brave.exe"],
+        windows_processes: &["brave.exe"] },
     ChromiumFamily { id: "google-chrome", name: "Google Chrome", icon: "google-chrome",
         dirs: &[("$XDG_CONFIG_HOME/google-chrome", ""), ("$XDG_CONFIG_HOME/google-chrome-beta", "Beta"), ("~/.var/app/com.google.Chrome/config/google-chrome", "Flatpak")],
-        desktop: &["google-chrome", "com.google.Chrome", "google-chrome-beta"], processes: &["chrome"], brave: false },
+        desktop: &["google-chrome", "com.google.Chrome", "google-chrome-beta"], processes: &["chrome"], brave: false,
+        windows_dirs: &[("$LOCALAPPDATA/Google/Chrome/User Data", ""), ("$LOCALAPPDATA/Google/Chrome Beta/User Data", "Beta")],
+        windows_install: &["/Program Files/Google/Chrome/Application/chrome.exe", "/Program Files (x86)/Google/Chrome/Application/chrome.exe", "$LOCALAPPDATA/Google/Chrome/Application/chrome.exe"],
+        windows_processes: &["chrome.exe"] },
     ChromiumFamily { id: "chromium", name: "Chromium", icon: "chromium",
         dirs: &[("$XDG_CONFIG_HOME/chromium", ""), ("~/.var/app/org.chromium.Chromium/config/chromium", "Flatpak"), ("~/snap/chromium/common/chromium", "Snap")],
-        desktop: &["chromium", "org.chromium.Chromium", "chromium-browser", "chromium_chromium"], processes: &["chromium", "chromium-browser"], brave: false },
+        desktop: &["chromium", "org.chromium.Chromium", "chromium-browser", "chromium_chromium"], processes: &["chromium", "chromium-browser"], brave: false,
+        windows_dirs: &[("$LOCALAPPDATA/Chromium/User Data", "")],
+        windows_install: &["/Program Files/Chromium/Application/chrome.exe", "$LOCALAPPDATA/Chromium/Application/chrome.exe"],
+        windows_processes: &["chrome.exe"] },
     ChromiumFamily { id: "vivaldi", name: "Vivaldi", icon: "vivaldi",
         dirs: &[("$XDG_CONFIG_HOME/vivaldi", ""), ("~/.var/app/com.vivaldi.Vivaldi/config/vivaldi", "Flatpak")],
-        desktop: &["vivaldi-stable", "com.vivaldi.Vivaldi", "vivaldi"], processes: &["vivaldi-bin", "vivaldi"], brave: false },
+        desktop: &["vivaldi-stable", "com.vivaldi.Vivaldi", "vivaldi"], processes: &["vivaldi-bin", "vivaldi"], brave: false,
+        windows_dirs: &[("$LOCALAPPDATA/Vivaldi/User Data", "")],
+        windows_install: &["$LOCALAPPDATA/Vivaldi/Application/vivaldi.exe", "/Program Files/Vivaldi/Application/vivaldi.exe"],
+        windows_processes: &["vivaldi.exe"] },
     ChromiumFamily { id: "microsoft-edge", name: "Microsoft Edge", icon: "microsoft-edge",
         dirs: &[("$XDG_CONFIG_HOME/microsoft-edge", ""), ("~/.var/app/com.microsoft.Edge/config/microsoft-edge", "Flatpak")],
-        desktop: &["microsoft-edge", "com.microsoft.Edge"], processes: &["msedge"], brave: false },
+        desktop: &["microsoft-edge", "com.microsoft.Edge"], processes: &["msedge"], brave: false,
+        windows_dirs: &[("$LOCALAPPDATA/Microsoft/Edge/User Data", "")],
+        windows_install: &["/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/Program Files/Microsoft/Edge/Application/msedge.exe"],
+        windows_processes: &["msedge.exe"] },
     ChromiumFamily { id: "opera", name: "Opera", icon: "opera",
         dirs: &[("$XDG_CONFIG_HOME/opera", ""), ("~/.var/app/com.opera.Opera/config/opera", "Flatpak")],
-        desktop: &["opera", "com.opera.Opera"], processes: &["opera"], brave: false },
+        desktop: &["opera", "com.opera.Opera"], processes: &["opera"], brave: false,
+        windows_dirs: &[("$APPDATA/Opera Software/Opera Stable", "")],
+        windows_install: &["$LOCALAPPDATA/Programs/Opera/opera.exe", "/Program Files/Opera/opera.exe"],
+        windows_processes: &["opera.exe"] },
 ];
 
 fn p(s: &str) -> Vec<String> {
     s.split('.').map(String::from).collect()
 }
 
-fn chromium_profiles(dir: &Path) -> Vec<(String, PathBuf)> {
+/// Returns (shown profile name, id part, profile folder).
+fn chromium_profiles(dir: &Path) -> Vec<(String, String, PathBuf)> {
     let local = read_file(&dir.join("Local State")).unwrap_or_default();
     let info = jsonc::to_value(&local).ok();
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return out };
-    let mut names: Vec<String> = rd
-        .flatten()
-        .filter(|e| e.path().join("Preferences").exists())
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
-    names.sort();
-    for n in names {
-        let shown = info
-            .as_ref()
-            .and_then(|v| v.pointer(&format!("/profile/info_cache/{}/name", n.replace('~', "~0").replace('/', "~1"))))
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_else(|| n.clone());
-        out.push((shown, dir.join(&n)));
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.path().join("Preferences").exists())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        for n in names {
+            let shown = info
+                .as_ref()
+                .and_then(|v| v.pointer(&format!("/profile/info_cache/{}/name", n.replace('~', "~0").replace('/', "~1"))))
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| n.clone());
+            out.push((shown, n.clone(), dir.join(&n)));
+        }
+    }
+    // Opera keeps its single profile directly in the base folder (Preferences sits
+    // next to Local State, with no Default subfolder). Treat that folder as the profile.
+    if out.is_empty() && dir.join("Preferences").exists() {
+        out.push(("Default".into(), "Default".into(), dir.to_path_buf()));
     }
     out
 }
 
-fn chromium(c: &mut Collector, fam: &ChromiumFamily) {
-    let installed = fam.desktop.iter().any(|d| c.inv.has_desktop(d));
+fn chromium(c: &mut Collector, fam: &ChromiumFamily, windows: bool) {
+    let installed = fam.desktop.iter().any(|d| c.inv.has_desktop(d))
+        || (windows && fam.windows_install.iter().any(|p| c.env.expand(p).exists()));
     if !installed {
         return;
     }
-    let app = c.known_app(fam.id, fam.name, fam.icon, fam.desktop, fam.processes);
+    let process_names = if windows { fam.windows_processes } else { fam.processes };
+    let app = c.known_app(fam.id, fam.name, fam.icon, fam.desktop, process_names);
     c.app(app);
-    let procs: Vec<String> = fam.processes.iter().map(|s| s.to_string()).collect();
+    let procs: Vec<String> = process_names.iter().map(|s| s.to_string()).collect();
     let tf = || ValueMap::bool("true", "false");
+    let dirs = if windows { fam.windows_dirs } else { fam.dirs };
     let mut any = false;
-    for (d, label) in fam.dirs {
+    for (d, label) in dirs {
         let dir = c.env.expand(d);
-        if !dir.join("Local State").exists() {
+        if !dir.join("Local State").exists() && !(windows && dir.join("Preferences").exists()) {
             continue;
         }
         any = true;
@@ -287,9 +353,8 @@ fn chromium(c: &mut Collector, fam: &ChromiumFamily) {
             c.add(s.group(browser_group.clone()).closed(&procs));
         }
 
-        for (pname, pdir) in chromium_profiles(&dir) {
+        for (pname, pid, pdir) in chromium_profiles(&dir) {
             let prefs = pdir.join("Preferences");
-            let pid = pdir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let id = |k: &str| format!("{}{tag}@{pid}.{k}", fam.id);
             let group = format!("Profile: {pname}{tag}");
             let mut list: Vec<Setting> = vec![

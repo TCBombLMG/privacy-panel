@@ -6,6 +6,8 @@ desktop = ["audacity", "org.audacityteam.Audacity"]
 binaries = ["audacity"]
 flatpak = "org.audacityteam.Audacity"
 processes = ["audacity"]
+windows_paths = ["/Program Files/Audacity/Audacity.exe", "/Program Files (x86)/Audacity/Audacity.exe"]
+windows_processes = ["audacity.exe"]
 
 [[setting]]
 id = "updates"
@@ -14,6 +16,7 @@ explanation = "Audacity contacts audacityteam.org when it starts to look for new
 category = "updates"
 format = "ini"
 files = ["$XDG_CONFIG_HOME/audacity/audacity.cfg", "~/.audacity-data/audacity.cfg"]
+files_windows = ["$APPDATA/audacity/audacity.cfg"]
 group = "Update"
 key = "DefaultUpdatesChecking"
 type = "bool"

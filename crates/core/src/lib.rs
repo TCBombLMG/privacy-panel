@@ -12,6 +12,7 @@ pub mod history;
 pub mod model;
 pub mod providers;
 pub mod target;
+pub mod windows;
 
 pub use env::Env;
 pub use model::*;

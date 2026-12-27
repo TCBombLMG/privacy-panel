@@ -29,6 +29,7 @@ fn env_path(name: &str) -> Option<PathBuf> {
 }
 
 impl Env {
+    #[cfg(not(windows))]
     pub fn from_system() -> Env {
         let home = env_path("HOME").unwrap_or_else(|| PathBuf::from("/root"));
         Env {
@@ -43,6 +44,36 @@ impl Env {
             desktop: std::env::var("XDG_CURRENT_DESKTOP")
                 .unwrap_or_default()
                 .to_lowercase(),
+        }
+    }
+
+    /// On Windows the XDG folders map onto the folders Microsoft documents for user
+    /// data: roaming settings in APPDATA, local data, cache and state in LOCALAPPDATA.
+    #[cfg(windows)]
+    pub fn from_system() -> Env {
+        let home = env_path("USERPROFILE")
+            .or_else(|| {
+                let drive = std::env::var_os("HOMEDRIVE")?;
+                let path = std::env::var_os("HOMEPATH")?;
+                Some(PathBuf::from(drive).join(path))
+            })
+            .unwrap_or_else(|| PathBuf::from("C:\\Users\\Default"));
+        let local = env_path("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData/Local"));
+        let roaming = env_path("APPDATA").unwrap_or_else(|| home.join("AppData/Roaming"));
+        let root = std::env::var_os("SystemDrive")
+            .filter(|v| !v.is_empty())
+            .map(|d| PathBuf::from(format!("{}\\", d.to_string_lossy().trim_end_matches('\\'))))
+            .unwrap_or_else(|| PathBuf::from("C:\\"));
+        Env {
+            config: roaming,
+            data: local.clone(),
+            cache: local.clone(),
+            state: local,
+            home,
+            root,
+            live: true,
+            processes: None,
+            desktop: "windows".into(),
         }
     }
 
@@ -67,20 +98,23 @@ impl Env {
         self.root.join(path.trim_start_matches('/'))
     }
 
-    /// Expand `~`, `$HOME`, `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_CACHE_HOME`,
-    /// `$XDG_STATE_HOME`. Absolute paths are taken as system paths under `root`.
+    /// Expand `~`, `$HOME`, the XDG variables and the Windows profile variables.
+    /// Absolute paths are taken as system paths under `root`.
     pub fn expand(&self, s: &str) -> PathBuf {
-        let pairs: [(&str, &Path); 6] = [
+        let pairs: [(&str, &Path); 9] = [
             ("$XDG_CONFIG_HOME", &self.config),
             ("$XDG_DATA_HOME", &self.data),
             ("$XDG_CACHE_HOME", &self.cache),
             ("$XDG_STATE_HOME", &self.state),
+            ("$APPDATA", &self.config),
+            ("$LOCALAPPDATA", &self.data),
             ("$HOME", &self.home),
+            ("$USERPROFILE", &self.home),
             ("~", &self.home),
         ];
         for (var, base) in pairs {
             if let Some(rest) = s.strip_prefix(var) {
-                return base.join(rest.trim_start_matches('/'));
+                return base.join(rest.trim_start_matches(['/', '\\']));
             }
         }
         if s.starts_with('/') {
@@ -93,6 +127,10 @@ impl Env {
     /// The app's own state folder (history, backups).
     pub fn app_state(&self) -> PathBuf {
         self.state.join("privacy-panel")
+    }
+
+    pub fn is_windows(&self) -> bool {
+        self.desktop == "windows"
     }
 
     pub fn is_gnome(&self) -> bool {

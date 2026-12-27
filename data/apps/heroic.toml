@@ -6,6 +6,8 @@ desktop = ["com.heroicgameslauncher.hgl", "heroic"]
 binaries = ["heroic"]
 flatpak = "com.heroicgameslauncher.hgl"
 processes = ["heroic"]
+windows_paths = ["$LOCALAPPDATA/Programs/Heroic/Heroic.exe", "/Program Files/Heroic/Heroic.exe"]
+windows_processes = ["heroic.exe"]
 
 [[setting]]
 id = "analytics"
@@ -14,6 +16,7 @@ explanation = "Heroic can send anonymous usage data to its developers."
 category = "telemetry"
 format = "json"
 files = ["$XDG_CONFIG_HOME/heroic/config.json"]
+files_windows = ["$APPDATA/heroic/config.json"]
 pointer = ["defaultSettings", "analyticsOptIn"]
 type = "bool"
 default = false

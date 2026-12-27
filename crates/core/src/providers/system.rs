@@ -59,7 +59,12 @@ pub fn collect(c: &mut Collector) {
             kind: d.kind.clone(),
             recommended: d.recommended.clone(),
             requires_closed: vec![],
-            spec: Spec { target: Target::Admin(d.target.clone()), map: d.map.clone(), default: d.default.clone() },
+            spec: Spec {
+                target: Target::Admin(d.target.clone()),
+                map: d.map.clone(),
+                default: d.default.clone(),
+                companions: vec![],
+            },
             current: Current::Unavailable("Not read yet".into()),
             blocked_by: None,
         });

@@ -190,6 +190,14 @@ impl ValueMap {
     }
 }
 
+/// A second place that belongs to the same setting: it always holds the same
+/// user-facing value as the main target and has its own raw mapping.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Companion {
+    pub target: Target,
+    pub map: ValueMap,
+}
+
 /// How to read and write one setting.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -197,6 +205,9 @@ pub struct Spec {
     pub map: ValueMap,
     /// The value that applies when the key is absent and the map has no `None` entry.
     pub default: Option<Value>,
+    /// More raw values written together with the main one, in the same state.
+    #[serde(default)]
+    pub companions: Vec<Companion>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

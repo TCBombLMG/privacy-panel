@@ -8,8 +8,14 @@ license.workspace = true
 [dependencies]
 privacy-core = { path = "../core" }
 serde_json.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
 gtk = { package = "gtk4", version = "0.10", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.8", features = ["v1_6"] }
 
-[build-dependencies]
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Registry"] }
+
+[target.'cfg(not(windows))'.build-dependencies]
 glib-build-tools = "0.21"

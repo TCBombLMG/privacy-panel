@@ -12,6 +12,7 @@ use privacy_core::Env;
 fn main() {
     // New policy files and folders must be readable by browsers running as the user,
     // whatever umask pkexec passed on: folders 0755, files 0644.
+    #[cfg(unix)]
     unsafe {
         libc::umask(0o022);
     }

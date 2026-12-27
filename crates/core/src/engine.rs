@@ -3,7 +3,7 @@
 use crate::admin::{AdminOp, AdminRequest, AdminResponse, AdminTarget};
 use crate::env::Env;
 use crate::history::{self, Entry};
-use crate::model::{ActionKind, Current, Kind, Model, Setting, Value};
+use crate::model::{ActionKind, Current, Kind, Model, Setting, Value, ValueMap};
 use crate::target::{Snapshot, Target};
 
 /// Runs root operations. The GUI uses pkexec; tests use a fake.
@@ -19,6 +19,27 @@ impl AdminExecutor for NoAdmin {
     }
 }
 
+/// The user-facing value a raw string stands for, if the map names it.
+fn known_value(map: &ValueMap, normalize: impl Fn(&str) -> String, raw: &str) -> Option<Value> {
+    let n = normalize(raw);
+    for (v, er) in &map.entries {
+        if let Some(er) = er {
+            if normalize(er) == n {
+                return Some(v.clone());
+            }
+        }
+    }
+    map.aliases.iter().find(|(a, _)| normalize(a) == n).map(|(_, v)| v.clone())
+}
+
+/// The registry value name a target names, for showing a mixed state in words.
+fn raw_name(t: &Target) -> &str {
+    match t {
+        Target::Admin(AdminTarget::Registry(r)) | Target::Registry(r) => r.value.as_str(),
+        _ => "value",
+    }
+}
+
 pub fn read_current(env: &Env, s: &Setting) -> Current {
     match &s.kind {
         Kind::Info | Kind::Action(_) => return s.current.clone(),
@@ -29,33 +50,48 @@ pub fn read_current(env: &Env, s: &Setting) -> Current {
         Ok(r) => r,
         Err(e) => return Current::Unavailable(format!("Could not read: {e}")),
     };
-    match raw {
-        Some(r) => {
-            let n = spec.target.normalize(&r);
-            for (v, er) in &spec.map.entries {
-                if let Some(er) = er {
-                    if spec.target.normalize(er) == n {
-                        return Current::Value { value: v.clone(), is_default: false };
-                    }
-                }
-            }
-            for (a, v) in &spec.map.aliases {
-                if spec.target.normalize(a) == n {
-                    return Current::Value { value: v.clone(), is_default: false };
-                }
-            }
-            Current::Other(r)
-        }
+    let (value, is_default) = match &raw {
+        Some(r) => match known_value(&spec.map, |x| spec.target.normalize(x), r) {
+            Some(v) => (v, false),
+            None => return Current::Other(r.clone()),
+        },
         None => {
             if let Some((v, _)) = spec.map.entries.iter().find(|(_, r)| r.is_none()) {
-                return Current::Value { value: v.clone(), is_default: true };
-            }
-            match &spec.default {
-                Some(v) => Current::Value { value: v.clone(), is_default: true },
-                None => Current::Unavailable("Not set".into()),
+                (v.clone(), true)
+            } else {
+                match &spec.default {
+                    Some(v) => (v.clone(), true),
+                    None => return Current::Unavailable("Not set".into()),
+                }
             }
         }
+    };
+    // A companion value that is present must agree with the main value. If it does not
+    // (for example ForceQueue = 1 with DisableQueue = 1), show the raw values instead
+    // of claiming the setting is at the main value. An absent companion is simply not
+    // configured and never contradicts the main value.
+    let mut parts = vec![(
+        raw_name(&spec.target).to_string(),
+        raw.clone().unwrap_or_else(|| "not set".into()),
+    )];
+    let mut disagree = false;
+    for c in &spec.companions {
+        let cr = match c.target.read_raw(env) {
+            Ok(r) => r,
+            Err(e) => return Current::Unavailable(format!("Could not read: {e}")),
+        };
+        if let Some(r) = &cr {
+            let cv = known_value(&c.map, |x| c.target.normalize(x), r);
+            if cv.as_ref() != Some(&value) {
+                disagree = true;
+            }
+            parts.push((raw_name(&c.target).to_string(), r.clone()));
+        }
     }
+    if disagree {
+        return Current::Other(parts.iter().map(|(n, r)| format!("{n} = {r}")).collect::<Vec<_>>().join(", "));
+    }
+    Current::Value { value, is_default }
 }
 
 /// Refresh every setting's current value and running-app block.
@@ -79,6 +115,8 @@ pub fn refresh(env: &Env, model: &mut Model) {
 #[derive(Clone, Debug)]
 pub enum ChangeKind {
     Set(Option<String>),
+    /// One raw value per target, for a setting with companion values.
+    SetEach(Vec<Option<String>>),
     Restore(Snapshot),
 }
 
@@ -95,17 +133,25 @@ pub fn plan(model: &Model, s: &Setting, v: &Value) -> Result<PlannedChange, Stri
     if let Some(app) = &s.blocked_by {
         return Err(format!("Close {app} first."));
     }
-    let raw = s
-        .spec
-        .map
-        .raw_for(v)
-        .ok_or_else(|| format!("\"{}\" cannot be set to {}", s.title, s.value_label(v)))?;
+    let unknown = || format!("\"{}\" cannot be set to {}", s.title, s.value_label(v));
+    let raw = s.spec.map.raw_for(v).ok_or_else(|| unknown())?;
+    let (target, kind) = if s.spec.companions.is_empty() {
+        (s.spec.target.clone(), ChangeKind::Set(raw))
+    } else {
+        let mut targets = vec![s.spec.target.clone()];
+        let mut raws = vec![raw];
+        for c in &s.spec.companions {
+            raws.push(c.map.raw_for(v).ok_or_else(|| unknown())?);
+            targets.push(c.target.clone());
+        }
+        (Target::Multi(targets), ChangeKind::SetEach(raws))
+    };
     Ok(PlannedChange {
         setting_id: s.id.clone(),
         title: s.title.clone(),
         app_name: model.app(&s.app_id).map(|a| a.name.clone()).unwrap_or_default(),
-        target: s.spec.target.clone(),
-        kind: ChangeKind::Set(raw),
+        target,
+        kind,
     })
 }
 
@@ -127,6 +173,7 @@ pub struct Report {
 fn admin_targets(t: &Target) -> Vec<AdminTarget> {
     match t {
         Target::Admin(a) => vec![a.clone()],
+        Target::Registry(r) if r.requires_admin() => vec![AdminTarget::Registry(r.clone())],
         Target::Multi(v) => v.iter().flat_map(admin_targets).collect(),
         _ => vec![],
     }
@@ -134,6 +181,11 @@ fn admin_targets(t: &Target) -> Vec<AdminTarget> {
 
 fn admin_ops(t: &Target, kind: &ChangeKind) -> Vec<AdminOp> {
     match (t, kind) {
+        (Target::Multi(v), ChangeKind::SetEach(raws)) => v
+            .iter()
+            .zip(raws)
+            .flat_map(|(t, raw)| admin_ops(t, &ChangeKind::Set(raw.clone())))
+            .collect(),
         (_, ChangeKind::Set(raw)) => admin_targets(t)
             .into_iter()
             .map(|target| AdminOp { target, raw: raw.clone() })
@@ -147,6 +199,21 @@ fn admin_ops(t: &Target, kind: &ChangeKind) -> Vec<AdminOp> {
             .flat_map(|(t, s)| admin_ops(t, &ChangeKind::Restore(s.clone())))
             .collect(),
         _ => vec![],
+    }
+}
+
+/// Write one raw value to each target of a `Multi`, in order. Used for user-level
+/// settings with companions; if a later write fails, the caller restores the whole
+/// `before` snapshot.
+fn write_each(env: &Env, target: &Target, raws: &[Option<String>]) -> Result<(), String> {
+    match target {
+        Target::Multi(v) if v.len() == raws.len() => {
+            for (t, raw) in v.iter().zip(raws) {
+                t.write_raw(env, raw.as_deref())?;
+            }
+            Ok(())
+        }
+        _ => Err("the setting's targets and values do not match".into()),
     }
 }
 
@@ -187,6 +254,7 @@ pub fn apply(env: &Env, changes: &[PlannedChange], admin: &dyn AdminExecutor, un
         }
         let res = match &c.kind {
             ChangeKind::Set(raw) => c.target.write_raw(env, raw.as_deref()),
+            ChangeKind::SetEach(raws) => write_each(env, &c.target, raws),
             ChangeKind::Restore(snap) => c.target.restore(env, snap),
         };
         match res.and_then(|_| c.target.snapshot(env)) {
@@ -333,5 +401,172 @@ pub fn run_action(env: &Env, kind: ActionKind) -> Result<String, String> {
             }
             Ok(format!("Cleared the recent files list{}.", if n > 0 { format!(" and {n} KDE entries") } else { String::new() }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Category, Companion, Section, Spec};
+    use crate::target::{RegHive, RegKind, RegistryTarget};
+
+    fn policy(value: &str) -> Target {
+        Target::Admin(AdminTarget::Registry(RegistryTarget {
+            hive: RegHive::LocalMachine,
+            path: r"SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting".into(),
+            value: value.into(),
+            kind: RegKind::Dword,
+        }))
+    }
+
+    /// A row shaped like the WER queue row: main value ForceQueue, companion DisableQueue.
+    fn queue_setting() -> Setting {
+        Setting {
+            id: "win.gpo.wer-queue".into(),
+            app_id: "windows-policy".into(),
+            group: None,
+            title: "Keep error reports on this PC".into(),
+            explanation: String::new(),
+            about: None,
+            category: Category::Telemetry,
+            section: Section::System,
+            kind: Kind::Bool,
+            recommended: Some(Value::Bool(true)),
+            requires_closed: vec![],
+            spec: Spec {
+                target: policy("ForceQueue"),
+                map: ValueMap::bool("1", "0"),
+                default: Some(Value::Bool(false)),
+                companions: vec![Companion { target: policy("DisableQueue"), map: ValueMap::bool("0", "1") }],
+            },
+            current: Current::Unavailable("Not read yet".into()),
+            blocked_by: None,
+        }
+    }
+
+    fn named_ops(ops: Vec<AdminOp>) -> Vec<(String, Option<String>)> {
+        ops.into_iter()
+            .map(|o| match o.target {
+                AdminTarget::Registry(r) => (r.value, o.raw),
+                AdminTarget::Ini { key, .. } => (key, o.raw),
+                other => panic!("unexpected target {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn plan_with_companions_writes_each_value() {
+        let model = Model::default();
+        let s = queue_setting();
+
+        // On is always queue: ForceQueue = 1 and DisableQueue = 0.
+        let on = plan(&model, &s, &Value::Bool(true)).unwrap();
+        assert!(matches!(on.target, Target::Multi(ref v) if v.len() == 2));
+        assert_eq!(
+            named_ops(admin_ops(&on.target, &on.kind)),
+            vec![
+                ("ForceQueue".to_string(), Some("1".to_string())),
+                ("DisableQueue".to_string(), Some("0".to_string())),
+            ]
+        );
+
+        // Off stops queueing: ForceQueue = 0 and DisableQueue = 1.
+        let off = plan(&model, &s, &Value::Bool(false)).unwrap();
+        assert_eq!(
+            named_ops(admin_ops(&off.target, &off.kind)),
+            vec![
+                ("ForceQueue".to_string(), Some("0".to_string())),
+                ("DisableQueue".to_string(), Some("1".to_string())),
+            ]
+        );
+
+        // Undo sends one restore per target, in the same order, and absent values are kept
+        // absent rather than turned into a number.
+        let before = Snapshot::Multi(vec![Snapshot::Raw(None), Snapshot::Raw(Some("1".into()))]);
+        assert_eq!(
+            named_ops(admin_ops(&off.target, &ChangeKind::Restore(before))),
+            vec![
+                ("ForceQueue".to_string(), None),
+                ("DisableQueue".to_string(), Some("1".to_string())),
+            ]
+        );
+    }
+
+    /// The WER queue row's shape with file targets, so `apply` can run against a
+    /// fake environment without touching the real registry.
+    fn companion_file_setting() -> Setting {
+        fn file_policy(key: &str) -> Target {
+            Target::Admin(AdminTarget::Ini {
+                file: crate::admin::ManagedFile::Journald,
+                group: "Journal".into(),
+                key: key.into(),
+            })
+        }
+        let mut s = queue_setting();
+        s.id = "test.companions".into();
+        s.spec.target = file_policy("ForceQueue");
+        s.spec.companions = vec![Companion { target: file_policy("DisableQueue"), map: ValueMap::bool("0", "1") }];
+        s
+    }
+
+    /// Records what would be sent to the helper and reports success without writing.
+    struct FakeAdmin {
+        seen: std::cell::RefCell<Vec<AdminOp>>,
+    }
+
+    impl AdminExecutor for FakeAdmin {
+        fn run(&self, req: &AdminRequest) -> Result<AdminResponse, String> {
+            self.seen.borrow_mut().extend(req.ops.iter().cloned());
+            let results = req
+                .ops
+                .iter()
+                .map(|_| crate::admin::OpResult { ok: true, message: "not written by the test".into() })
+                .collect();
+            Ok(AdminResponse { results })
+        }
+    }
+
+    #[test]
+    fn apply_sends_both_companion_values_to_the_helper() {
+        let env = Env::for_test(
+            &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-engine/apply-companions"),
+        );
+        let model = Model::default();
+        let s = companion_file_setting();
+        let change = plan(&model, &s, &Value::Bool(true)).unwrap();
+        let fake = FakeAdmin { seen: std::cell::RefCell::new(Vec::new()) };
+        let report = apply(&env, &[change], &fake, None);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.applied, vec!["test.companions".to_string()]);
+        assert_eq!(
+            named_ops(fake.seen.borrow().clone()),
+            vec![
+                ("ForceQueue".to_string(), Some("1".to_string())),
+                ("DisableQueue".to_string(), Some("0".to_string())),
+            ]
+        );
+    }
+
+    #[test]
+    fn known_value_reads_the_map_and_rejects_strangers() {
+        let map = ValueMap::bool("1", "0");
+        let norm = |x: &str| x.trim().to_string();
+        assert_eq!(known_value(&map, norm, "1"), Some(Value::Bool(true)));
+        assert_eq!(known_value(&map, norm, " 0 "), Some(Value::Bool(false)));
+        assert_eq!(known_value(&map, norm, "2"), None);
+        let companion = ValueMap::bool("0", "1");
+        assert_eq!(known_value(&companion, norm, "0"), Some(Value::Bool(true)));
+        assert_eq!(known_value(&companion, norm, "1"), Some(Value::Bool(false)));
+    }
+
+    #[test]
+    fn write_each_needs_one_value_per_target() {
+        let env = Env::for_test(
+            &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-engine/write-each"),
+        );
+        let two = Target::Multi(vec![Target::None, Target::None]);
+        assert!(write_each(&env, &two, &[None, None]).is_ok());
+        assert!(write_each(&env, &two, &[None]).is_err());
+        assert!(write_each(&env, &Target::None, &[None]).is_err());
     }
 }

@@ -6,6 +6,8 @@ desktop = ["filezilla", "org.filezillaproject.Filezilla"]
 binaries = ["filezilla"]
 flatpak = "org.filezillaproject.Filezilla"
 processes = ["filezilla"]
+windows_paths = ["/Program Files/FileZilla FTP Client/filezilla.exe", "/Program Files (x86)/FileZilla FTP Client/filezilla.exe"]
+windows_processes = ["filezilla.exe"]
 
 [[setting]]
 id = "kiosk"
@@ -14,6 +16,7 @@ explanation = "Without a master password, FileZilla saves server passwords in it
 category = "security"
 format = "xmlsetting"
 files = ["$XDG_CONFIG_HOME/filezilla/filezilla.xml"]
+files_windows = ["$APPDATA/FileZilla/filezilla.xml"]
 key = "Kiosk mode"
 type = "choice"
 default = "0"

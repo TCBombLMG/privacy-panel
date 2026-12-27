@@ -15,6 +15,7 @@ pub mod declarative;
 pub mod desktop;
 pub mod sandbox;
 pub mod system;
+pub mod windows;
 
 pub struct Collector<'a> {
     pub env: &'a Env,
@@ -120,7 +121,7 @@ pub fn setting(
         kind: Kind::Info,
         recommended: None,
         requires_closed: vec![],
-        spec: Spec { target: Target::None, map: ValueMap::default(), default: None },
+        spec: Spec { target: Target::None, map: ValueMap::default(), default: None, companions: vec![] },
         current: Current::Info(String::new()),
         blocked_by: None,
     }
@@ -129,7 +130,7 @@ pub fn setting(
 impl Setting {
     pub fn boolean(mut self, target: Target, map: ValueMap, default: Option<bool>, recommended: Option<bool>) -> Self {
         self.kind = Kind::Bool;
-        self.spec = Spec { target, map, default: default.map(Value::Bool) };
+        self.spec = Spec { target, map, default: default.map(Value::Bool), companions: vec![] };
         self.recommended = recommended.map(Value::Bool);
         self.current = Current::Unavailable("Not read yet".into());
         self
@@ -158,6 +159,7 @@ impl Setting {
                 aliases: vec![],
             },
             default: default.map(|d| Value::Choice(d.to_string())),
+            companions: vec![],
         };
         self.recommended = recommended.map(|r| Value::Choice(r.to_string()));
         self.current = Current::Unavailable("Not read yet".into());
@@ -194,6 +196,30 @@ impl Setting {
 
 /// Find everything and read every current value.
 pub fn collect_all(env: &Env) -> Model {
+    #[cfg(not(windows))]
+    {
+        collect_linux(env)
+    }
+    #[cfg(windows)]
+    {
+        collect_windows(env)
+    }
+}
+
+/// The Windows providers: browsers and mail clients per profile, the built-in TOML
+/// apps, other installed apps, browser policies, Windows Settings, Group Policy,
+/// services and app permissions. Tests call this on any platform against a fake
+/// Windows environment; registry rows then read as unavailable instead of guessing.
+pub fn collect_windows(env: &Env) -> Model {
+    let inv = discovery::scan(env);
+    let mut c = Collector::new(env, &inv);
+    windows::collect(&mut c);
+    finish(env, &inv, c)
+}
+
+/// The Linux providers: desktop, browsers, TOML apps, sandbox and system, plus every
+/// other installed app. Tests call this on any platform against a fake home and root.
+pub fn collect_linux(env: &Env) -> Model {
     let inv = discovery::scan(env);
     let mut c = Collector::new(env, &inv);
     desktop::collect(&mut c);
@@ -201,7 +227,10 @@ pub fn collect_all(env: &Env) -> Model {
     declarative::collect(&mut c);
     sandbox::collect(&mut c);
     system::collect(&mut c);
+    finish(env, &inv, c)
+}
 
+fn finish(env: &Env, inv: &Inventory, mut c: Collector) -> Model {
     // Every other installed app, so the full list is complete.
     let rest: Vec<App> = inv
         .desktop
@@ -218,7 +247,9 @@ pub fn collect_all(env: &Env) -> Model {
     for s in &mut model.settings {
         if s.about.is_none() {
             let mut text = crate::about::setting(&s.id).map(String::from);
-            if matches!(s.spec.target, crate::target::Target::Admin(crate::admin::AdminTarget::Json { .. })) {
+            if matches!(s.spec.target, crate::target::Target::Admin(crate::admin::AdminTarget::Json { .. }))
+                || s.id.starts_with("win.bpolicy.")
+            {
                 text = Some(match text {
                     Some(t) => format!("{t}\n\n{}", crate::about::POLICY_NOTE),
                     None => crate::about::POLICY_NOTE.to_string(),

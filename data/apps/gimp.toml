@@ -6,6 +6,8 @@ desktop = ["gimp", "org.gimp.GIMP"]
 binaries = ["gimp"]
 flatpak = "org.gimp.GIMP"
 processes = ["gimp", "gimp-3.0", "gimp-3.2", "gimp-2.10"]
+windows_paths = ["/Program Files/GIMP 3/bin/gimp-3.2.exe", "/Program Files/GIMP 3/bin/gimp-3.0.exe", "/Program Files/GIMP 2/bin/gimp-2.10.exe"]
+windows_processes = ["gimp-3.2.exe", "gimp-3.0.exe", "gimp-2.10.exe"]
 
 [[setting]]
 id = "check-updates"
@@ -14,6 +16,7 @@ explanation = "GIMP downloads a version file from gimp.org when it starts, to te
 category = "updates"
 format = "gimprc"
 files = ["$XDG_CONFIG_HOME/GIMP/3.2/gimprc", "$XDG_CONFIG_HOME/GIMP/3.0/gimprc", "$XDG_CONFIG_HOME/GIMP/2.10/gimprc"]
+files_windows = ["$APPDATA/GIMP/3.2/gimprc", "$APPDATA/GIMP/3.0/gimprc", "$APPDATA/GIMP/2.10/gimprc"]
 key = "check-updates"
 type = "bool"
 on = "yes"

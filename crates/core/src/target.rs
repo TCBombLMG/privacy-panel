@@ -5,8 +5,48 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::admin::AdminTarget;
-use crate::backends::{flatpak, ini, jsonc, system, textfmt};
+use crate::backends::{flatpak, ini, jsonc, registry, system, textfmt};
 use crate::env::Env;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RegHive {
+    CurrentUser,
+    LocalMachine,
+}
+
+impl RegHive {
+    pub fn short(&self) -> &'static str {
+        match self {
+            RegHive::CurrentUser => "CURRENT_USER",
+            RegHive::LocalMachine => "LOCAL_MACHINE",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RegKind {
+    Dword,
+    Sz,
+}
+
+/// One registry value. `path` never starts with a hive name and `value` is one value
+/// name, never a subkey path, so a target can only touch the single value it names.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegistryTarget {
+    pub hive: RegHive,
+    pub path: String,
+    pub value: String,
+    pub kind: RegKind,
+}
+
+impl RegistryTarget {
+    pub fn describe(&self) -> String {
+        format!("HKEY_{}\\{}\\{}", self.hive.short(), self.path, self.value)
+    }
+    pub fn requires_admin(&self) -> bool {
+        self.hive == RegHive::LocalMachine
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Target {
@@ -38,6 +78,9 @@ pub enum Target {
     Multi(Vec<Target>),
     /// Needs the root helper to write.
     Admin(AdminTarget),
+    /// A Windows registry value. Current-user values are written directly; local-machine
+    /// values are wrapped in `Admin` by the providers and go through elevation.
+    Registry(RegistryTarget),
 }
 
 /// The full stored state of a target, used for undo.
@@ -105,6 +148,7 @@ impl Target {
     pub fn is_admin(&self) -> bool {
         match self {
             Target::Admin(_) => true,
+            Target::Registry(r) => r.requires_admin(),
             Target::Multi(v) => v.iter().any(Target::is_admin),
             _ => false,
         }
@@ -184,6 +228,12 @@ impl Target {
                 None => Ok(None),
             },
             Target::Admin(a) => a.read(env),
+            Target::Registry(r) => {
+                if !env.live {
+                    return Err("the Windows registry is not available here".into());
+                }
+                registry::read(r)
+            }
         }
     }
 
@@ -265,6 +315,15 @@ impl Target {
                 Ok(())
             }
             Target::Admin(_) => Err("administrator settings must go through the helper".into()),
+            Target::Registry(r) => {
+                if r.requires_admin() {
+                    return Err("administrator settings must go through the helper".into());
+                }
+                if !env.live {
+                    return Err("the Windows registry is not available here".into());
+                }
+                registry::write(r, raw)
+            }
         }
     }
 

@@ -105,22 +105,45 @@ pub fn running_processes(env: &Env) -> HashSet<String> {
         return p.clone();
     }
     let mut out = HashSet::new();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return out };
-    for e in rd.flatten() {
-        let name = e.file_name();
-        if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
-            continue;
+    #[cfg(windows)]
+    {
+        // tasklist prints one CSV line per process: "name.exe","pid","session","n","memory".
+        if let Ok(o) = std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&o.stdout);
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix('"') {
+                    if let Some(end) = rest.find('"') {
+                        let name = rest[..end].trim().to_lowercase();
+                        if !name.is_empty() {
+                            out.insert(name);
+                        }
+                    }
+                }
+            }
         }
-        let p = e.path();
-        if let Ok(c) = std::fs::read_to_string(p.join("comm")) {
-            out.insert(c.trim().to_string());
-        }
-        if let Ok(cmd) = std::fs::read(p.join("cmdline")) {
-            if let Some(arg0) = cmd.split(|b| *b == 0).next() {
-                let a = String::from_utf8_lossy(arg0);
-                if let Some(base) = a.rsplit('/').next() {
-                    if !base.is_empty() {
-                        out.insert(base.to_string());
+    }
+    #[cfg(not(windows))]
+    {
+        let Ok(rd) = std::fs::read_dir("/proc") else { return out };
+        for e in rd.flatten() {
+            let name = e.file_name();
+            if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let p = e.path();
+            if let Ok(c) = std::fs::read_to_string(p.join("comm")) {
+                out.insert(c.trim().to_string());
+            }
+            if let Ok(cmd) = std::fs::read(p.join("cmdline")) {
+                if let Some(arg0) = cmd.split(|b| *b == 0).next() {
+                    let a = String::from_utf8_lossy(arg0);
+                    if let Some(base) = a.rsplit('/').next() {
+                        if !base.is_empty() {
+                            out.insert(base.to_string());
+                        }
                     }
                 }
             }

@@ -6,10 +6,10 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backends::{ini, jsonc, system};
+use crate::backends::{ini, jsonc, registry, system};
 use crate::env::Env;
 use crate::model::{Category, ChoiceOpt, Kind, Section, Value, ValueMap};
-use crate::target::{read_file, write_file};
+use crate::target::{read_file, write_file, RegHive, RegistryTarget};
 
 /// Files the helper may write. Paths are fixed here and never come from a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -142,6 +142,10 @@ pub enum AdminTarget {
     Ini { file: ManagedFile, group: String, key: String },
     Json { file: ManagedFile, pointer: Vec<String> },
     Unit { unit: String },
+    /// One local-machine registry value on Windows. Only the key, value and type in
+    /// the target are touched; the helper accepts them only when a definition in
+    /// `admin_defs()` names them.
+    Registry(RegistryTarget),
 }
 
 impl AdminTarget {
@@ -159,6 +163,12 @@ impl AdminTarget {
             }
             AdminTarget::Json { file, pointer } => jsonc::get(&read_file(&env.sys(file.path()))?, pointer),
             AdminTarget::Unit { unit } => Ok(system::unit_state(env, unit)),
+            AdminTarget::Registry(r) => {
+                if !env.live {
+                    return Err("the Windows registry is not available here".into());
+                }
+                registry::read(r)
+            }
         }
     }
 
@@ -170,6 +180,12 @@ impl AdminTarget {
             AdminTarget::Ini { file, group, key } => Ok(ini::get(&read_file(&env.sys(file.path()))?, group, key)),
             AdminTarget::Json { .. } => self.read(env),
             AdminTarget::Unit { unit } => Ok(system::unit_state(env, unit).map(|s| normalize_unit_state(&s).to_string())),
+            AdminTarget::Registry(r) => {
+                if !env.live {
+                    return Err("the Windows registry is not available here".into());
+                }
+                registry::read(r)
+            }
         }
     }
 
@@ -178,6 +194,7 @@ impl AdminTarget {
             AdminTarget::Ini { file, group, key } => format!("{} [{group}] {key}", file.path()),
             AdminTarget::Json { file, pointer } => format!("{} {}", file.path(), pointer.join("/")),
             AdminTarget::Unit { unit } => format!("systemd unit {unit}"),
+            AdminTarget::Registry(r) => r.describe(),
         }
     }
 }
@@ -540,6 +557,9 @@ pub fn admin_defs() -> Vec<AdminDef> {
             Condition::FileExists("/etc/whoopsie")),
     ]);
 
+    #[cfg(windows)]
+    v.extend(crate::windows::admin_defs());
+
     policy_defs(&mut v, "firefox", "Firefox", ManagedFile::FirefoxPolicies, FIREFOX_POLICIES, &["firefox", "/usr/lib/firefox/firefox"]);
     for (app, name, file, bins) in [
         ("brave", "Brave", ManagedFile::BravePolicies, &["brave", "brave-browser", "/opt/brave-bin/brave", "/opt/brave.com/brave/brave"] as &'static [&'static str]),
@@ -596,7 +616,7 @@ pub fn validate(op: &AdminOp, defs: &[AdminDef]) -> Result<AdminDef, String> {
         _ => {
             def.map.raws().contains(&op.raw)
                 || op.raw.as_ref().is_some_and(|r| def.map.aliases.iter().any(|(a, _)| a == r))
-                || (op.raw.is_none() && !def.target_file_is_distro())
+                || (op.raw.is_none() && !def.absent_is_refused())
         }
     };
     if ok {
@@ -607,10 +627,16 @@ pub fn validate(op: &AdminOp, defs: &[AdminDef]) -> Result<AdminDef, String> {
 }
 
 impl AdminDef {
-    fn target_file_is_distro(&self) -> bool {
+    /// True when removing the value (`raw: None`) must be refused. Files that belong
+    /// to the distribution always name a value explicitly.
+    fn absent_is_refused(&self) -> bool {
         match &self.target {
             AdminTarget::Ini { file, .. } | AdminTarget::Json { file, .. } => file.must_exist(),
-            AdminTarget::Unit { .. } => false,
+            AdminTarget::Unit { .. } => true,
+            // Removing a registry value is the "not configured" state and is what undo
+            // writes when the value was absent before. The key, value and type still
+            // come only from this table.
+            AdminTarget::Registry(_) => false,
         }
     }
 }
@@ -679,6 +705,15 @@ pub fn execute(env: &Env, op: &AdminOp, def: &AdminDef, dry: bool) -> Result<Str
             log.push(format!("write {} {} = {:?}", file.path(), pointer.join("/"), op.raw));
             if !dry && new != old {
                 write_file(&path, &new)?;
+            }
+        }
+        AdminTarget::Registry(r) => {
+            if r.hive != RegHive::LocalMachine {
+                return Err("only local-machine registry values may go through the helper".into());
+            }
+            log.push(format!("write {} = {:?}", r.describe(), op.raw));
+            if !dry {
+                registry::write(r, op.raw.as_deref())?;
             }
         }
     }

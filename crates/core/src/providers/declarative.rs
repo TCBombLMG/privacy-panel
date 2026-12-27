@@ -42,6 +42,12 @@ pub struct AppDef {
     pub flatpak: Option<String>,
     #[serde(default)]
     pub processes: Vec<String>,
+    /// Windows program paths that show the app is installed.
+    #[serde(default)]
+    pub windows_paths: Vec<String>,
+    /// Windows process names (lower-case, as `tasklist` prints them).
+    #[serde(default)]
+    pub windows_processes: Vec<String>,
     #[serde(default = "default_section")]
     pub section: Section,
     /// What the app is, in plain words.
@@ -73,6 +79,9 @@ pub struct SettingDef {
     /// Candidate files; every one that exists gets its own row. If none exists, the first
     /// is used (and created on first change, except for xcu and xmlsetting).
     pub files: Vec<String>,
+    /// Candidate files on Windows. When not empty, these are used instead of `files`.
+    #[serde(default)]
+    pub files_windows: Vec<String>,
     #[serde(default)]
     pub group: String,
     /// ini/gimprc/xmlsetting key, or xcu property name.
@@ -141,14 +150,23 @@ pub fn collect(c: &mut Collector) {
 
 fn add_app(c: &mut Collector, f: &AppFile) {
     let a = &f.app;
-    let by_desktop = a.desktop.iter().any(|d| c.inv.has_desktop(d));
-    let by_bin = a.binaries.iter().any(|b| c.env.has_binary(b));
-    let by_flatpak = a.flatpak.as_deref().is_some_and(|id| c.inv.has_flatpak(id));
+    let windows = c.env.is_windows();
+    let by_desktop = !windows && a.desktop.iter().any(|d| c.inv.has_desktop(d));
+    let by_bin = if windows {
+        a.windows_paths.iter().any(|p| c.env.expand(p).exists())
+            || f.setting
+                .iter()
+                .any(|s| s.files_windows.iter().any(|p| c.env.expand(p).exists()))
+    } else {
+        a.binaries.iter().any(|b| c.env.has_binary(b))
+    };
+    let by_flatpak = !windows && a.flatpak.as_deref().is_some_and(|id| c.inv.has_flatpak(id));
     if !(by_desktop || by_bin || by_flatpak) {
         return;
     }
     let desktop: Vec<&str> = a.desktop.iter().map(String::as_str).collect();
-    let procs: Vec<&str> = a.processes.iter().map(String::as_str).collect();
+    let process_names: &[String] = if windows && !a.windows_processes.is_empty() { &a.windows_processes } else { &a.processes };
+    let procs: Vec<&str> = process_names.iter().map(String::as_str).collect();
     let mut app = c.known_app(&a.id, &a.name, a.icon.as_deref().unwrap_or("application-x-executable"), &desktop, &procs);
     if a.about.is_some() {
         app.about = a.about.clone();
@@ -165,13 +183,15 @@ fn add_app(c: &mut Collector, f: &AppFile) {
         }
     }
     c.app(app);
-    let procs: Vec<String> = a.processes.clone();
+    let procs: Vec<String> = process_names.to_vec();
 
     for s in &f.setting {
-        // Candidate paths: native, then flatpak copies.
-        let mut cands: Vec<(std::path::PathBuf, &str)> = s.files.iter().map(|p| (c.env.expand(p), "")).collect();
+        // Candidate paths: on Windows the windows list when given, otherwise the
+        // native Linux paths, then flatpak copies.
+        let files: &[String] = if windows && !s.files_windows.is_empty() { &s.files_windows } else { &s.files };
+        let mut cands: Vec<(std::path::PathBuf, &str)> = files.iter().map(|p| (c.env.expand(p), "")).collect();
         if let (Some(fp), true) = (&a.flatpak, by_flatpak) {
-            for p in &s.files {
+            for p in files {
                 if let Some(rest) = p.strip_prefix("$XDG_CONFIG_HOME") {
                     let alt = c.env.home.join(".var/app").join(fp).join("config").join(rest.trim_start_matches('/'));
                     cands.push((alt, "Flatpak"));

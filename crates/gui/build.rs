@@ -1,10 +1,16 @@
 //! Compiles the icons in icons/ into a GResource that is built into the binary, so the
 //! app's own icons show on every system, whatever icon theme is installed (or none).
+//! Only the GTK (Linux) build needs it; the Windows UI draws its own controls.
 
-use std::fmt::Write;
-use std::path::Path;
-
+#[cfg(not(windows))]
 fn main() {
+    compile_icons();
+}
+
+#[cfg(not(windows))]
+fn compile_icons() {
+    use std::fmt::Write;
+    use std::path::Path;
     let dir = Path::new("icons");
     println!("cargo:rerun-if-changed=icons");
     let mut files = Vec::new();
@@ -28,3 +34,6 @@ fn main() {
     std::fs::write(&xml_path, xml).unwrap();
     glib_build_tools::compile_resources(&[dir], xml_path.to_str().unwrap(), "icons.gresource");
 }
+
+#[cfg(windows)]
+fn main() {}

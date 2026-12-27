@@ -3,7 +3,7 @@
 
 use crate::admin::AdminTarget;
 use crate::env::Env;
-use crate::model::{Kind, Setting};
+use crate::model::{Kind, Setting, ValueMap};
 use crate::target::Target;
 
 fn short(env: &Env, p: &std::path::Path) -> String {
@@ -16,10 +16,8 @@ fn short(env: &Env, p: &std::path::Path) -> String {
 }
 
 /// One line per choice: "On: writes `1`", "Off: removes the line".
-fn values(s: &Setting, fmt: &dyn Fn(Option<&str>) -> String) -> String {
-    s.spec
-        .map
-        .entries
+fn values(s: &Setting, map: &ValueMap, fmt: &dyn Fn(Option<&str>) -> String) -> String {
+    map.entries
         .iter()
         .map(|(v, raw)| format!("{}: {}", s.value_label(v), fmt(raw.as_deref())))
         .collect::<Vec<_>>()
@@ -30,10 +28,14 @@ pub fn change(env: &Env, s: &Setting) -> Option<String> {
     if !matches!(s.kind, Kind::Bool | Kind::Choice(_)) {
         return None;
     }
-    Some(target(env, s, &s.spec.target))
+    let mut parts = vec![target(env, s, &s.spec.target, &s.spec.map)];
+    for c in &s.spec.companions {
+        parts.push(target(env, s, &c.target, &c.map));
+    }
+    Some(parts.join("\n\n"))
 }
 
-fn target(env: &Env, s: &Setting, t: &Target) -> String {
+fn target(env: &Env, s: &Setting, t: &Target, map: &ValueMap) -> String {
     match t {
         Target::None => String::new(),
         Target::Ini { path, group, key, .. } => {
@@ -41,7 +43,7 @@ fn target(env: &Env, s: &Setting, t: &Target) -> String {
             format!(
                 "Edits the line \"{key}=...\"{where_} of {}. Nothing else in the file is touched.\n{}",
                 short(env, path),
-                values(s, &|r| match r {
+                values(s, map, &|r| match r {
                     Some(r) => format!("writes {key}={r}"),
                     None => "removes the line, so the default applies".into(),
                 })
@@ -51,7 +53,7 @@ fn target(env: &Env, s: &Setting, t: &Target) -> String {
             "Edits the value \"{}\" in {}. Nothing else in the file is touched.\n{}",
             pointer.join(" > "),
             short(env, path),
-            values(s, &|r| match r {
+            values(s, map, &|r| match r {
                 Some(r) => format!("sets it to {r}"),
                 None => "removes it, so the default applies".into(),
             })
@@ -59,7 +61,7 @@ fn target(env: &Env, s: &Setting, t: &Target) -> String {
         Target::MozPref { profile, pref } => format!(
             "Sets the preference \"{pref}\", the same one you can see on the about:config page. It is written to user.js (in a block marked \"privacy-panel\") and prefs.js in the profile folder {}.\n{}",
             short(env, profile),
-            values(s, &|r| match r {
+            values(s, map, &|r| match r {
                 Some(r) => format!("{pref} = {r}"),
                 None => "removed, so the default applies".into(),
             })
@@ -67,7 +69,7 @@ fn target(env: &Env, s: &Setting, t: &Target) -> String {
         Target::Xcu { path, item, prop } => format!(
             "Changes the LibreOffice option \"{prop}\" (under {item}). You can see it in Tools > Options > Advanced > Open Expert Configuration. Stored in {}.\n{}",
             short(env, path),
-            values(s, &|r| match r {
+            values(s, map, &|r| match r {
                 Some(r) => format!("{prop} = {r}"),
                 None => "removed, so the default applies".into(),
             })
@@ -75,7 +77,7 @@ fn target(env: &Env, s: &Setting, t: &Target) -> String {
         Target::GimpRc { path, key } => format!(
             "Edits the line \"({key} ...)\" in {}.\n{}",
             short(env, path),
-            values(s, &|r| match r {
+            values(s, map, &|r| match r {
                 Some(r) => format!("({key} {r})"),
                 None => "the line is removed, so the default applies".into(),
             })
@@ -83,14 +85,14 @@ fn target(env: &Env, s: &Setting, t: &Target) -> String {
         Target::XmlSetting { path, name } => format!(
             "Edits the setting \"{name}\" in {}.\n{}",
             short(env, path),
-            values(s, &|r| match r {
+            values(s, map, &|r| match r {
                 Some(r) => format!("set to {r}"),
                 None => "removed".into(),
             })
         ),
         Target::GSettings { schema, key } => format!(
             "Changes the GNOME setting {schema} {key}, the same as the command \"gsettings set {schema} {key} ...\".\n{}",
-            values(s, &|r| match r {
+            values(s, map, &|r| match r {
                 Some(r) => format!("gsettings set {schema} {key} {r}"),
                 None => format!("gsettings reset {schema} {key}"),
             })
@@ -113,15 +115,39 @@ fn target(env: &Env, s: &Setting, t: &Target) -> String {
         Target::Snap { plug, .. } => format!(
             "Off runs \"snap disconnect {plug}\", on runs \"snap connect {plug}\". snapd asks for the administrator password."
         ),
-        Target::Multi(v) => v.iter().map(|t| target(env, s, t)).collect::<Vec<_>>().join("\n\n"),
-        Target::Admin(a) => admin(s, a),
+        Target::Multi(v) => v.iter().map(|t| target(env, s, t, map)).collect::<Vec<_>>().join("\n\n"),
+        Target::Admin(a) => admin(s, a, map),
+        Target::Registry(r) => registry_text(s, r, false, map),
     }
 }
 
-fn admin(s: &Setting, a: &AdminTarget) -> String {
+fn registry_text(s: &Setting, r: &crate::target::RegistryTarget, admin: bool, map: &ValueMap) -> String {
+    let kind = match r.kind {
+        crate::target::RegKind::Dword => "DWORD (32-bit number)",
+        crate::target::RegKind::Sz => "text (REG_SZ)",
+    };
+    let mut text = format!(
+        "Changes only the value \"{}\" in HKEY_{}\\{}. It is stored as a {kind}. Nothing else in the registry is touched.\n{}",
+        r.value,
+        r.hive.short(),
+        r.path,
+        values(s, map, &|v| match v {
+            Some(v) => format!("sets it to {v}"),
+            None => "removes the value, so the Windows default applies".into(),
+        })
+    );
+    if admin {
+        text.push_str("\nNeeds administrator approval (UAC).");
+    } else if r.value.eq_ignore_ascii_case("Value") && r.path.contains("CapabilityAccessManager") {
+        text.push_str("\nThis is an app permission switch stored by Windows Settings.");
+    }
+    text
+}
+
+fn admin(s: &Setting, a: &AdminTarget, map: &ValueMap) -> String {
     match a {
         AdminTarget::Unit { unit } => {
-            if s.spec.map.raw_for(&crate::Value::Bool(false)) == Some(Some("masked".into())) {
+            if map.raw_for(&crate::Value::Bool(false)) == Some(Some("masked".into())) {
                 format!("Off runs \"systemctl mask --now {unit}\": the service is stopped and cannot be started by anything until it is turned on again.\nOn runs \"systemctl unmask {unit}\".\nNeeds the administrator password.")
             } else {
                 format!("Off runs \"systemctl disable --now {unit}\": the service stops now and no longer starts when the computer boots.\nOn runs \"systemctl enable --now {unit}\".\nNeeds the administrator password.")
@@ -138,7 +164,7 @@ fn admin(s: &Setting, a: &AdminTarget) -> String {
             };
             format!(
                 "{what}\n{}\nNeeds the administrator password.",
-                values(s, &|r| match r {
+                values(s, map, &|r| match r {
                     Some(r) => format!("{key}={r}"),
                     None => "the line is removed, so the system default applies".into(),
                 })
@@ -151,5 +177,6 @@ fn admin(s: &Setting, a: &AdminTarget) -> String {
                 file.path()
             )
         }
+        AdminTarget::Registry(r) => registry_text(s, r, true, map),
     }
 }

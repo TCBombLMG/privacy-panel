@@ -7,6 +7,13 @@ use crate::model::{Category, Section};
 /// ending with '*' matches the start, anything else matches anywhere. First match wins,
 /// so specific patterns come before general ones.
 const SETTINGS: &[(&str, &str)] = &[
+    // ---- Windows
+    ("win.permission.*", "This is one app's own switch in the Windows consent store (CapabilityAccessManager). Each app has its own answer, so turning one off affects only that app. The rows come from what is already recorded on this computer; nothing is added for apps that never asked."),
+    ("win.settings.*", "These are the privacy switches from the Windows Settings app for your account, stored in HKEY_CURRENT_USER. They are the same values Settings writes when you flip a switch there."),
+    ("win.gpo.*", "These are Windows Group Policy values under HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies. They apply to every account on the computer and need administrator approval (UAC) to change. If the computer is joined to a domain, a domain policy can override them."),
+    ("win.device.*", "The device-wide consent switches in HKEY_LOCAL_MACHINE apply to every account on this computer, on top of each account's own switch. They need administrator approval (UAC) to change."),
+    ("win.service.*", "Windows services run in the background for the whole computer. The Start value says how a service starts: 2 is automatic, 3 is manual (started when needed) and 4 is disabled. Changing it needs administrator approval (UAC) and usually a restart of the service or the computer."),
+    ("win.security.*", "Network protocols and remote access features of Windows. These values live in HKEY_LOCAL_MACHINE and need administrator approval (UAC) to change."),
     // ---- KDE
     ("kde.baloo-basic", "Baloo can index only file names, or also what is inside your files (the text of documents, tags of music and so on). Indexing contents makes search find more, but it also means a searchable copy of your documents' text is kept in ~/.local/share/baloo."),
     ("kde.baloo", "Baloo is KDE's file search engine. It runs in the background and builds an index (a kind of catalogue) of the files in your home folder, so that search in the app launcher and in Dolphin is fast. The index is stored in ~/.local/share/baloo and is never sent anywhere."),
@@ -73,6 +80,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("mailnews.headers.sendUserAgent", "Every email carries hidden headers. The User-Agent header names the program and system that sent it."),
     ("privacy.donottrackheader.enabled", "Do Not Track is an old signal asking sites not to track you. Most sites ignore it."),
     // ---- Chromium family (ids end with these)
+    ("*.noprofile", "The program is installed but has not been started yet, so it has not made its profile folder. There are no settings to show or guess until it has been started once."),
     ("*.metrics", "Usage statistics and crash reports tell the browser's maker how the browser is used and when it crashes. They can include which features you use and details about your system."),
     ("*.background", "Some extensions and web apps can keep running after you close the browser. The browser then keeps running too, with only an icon in the system tray."),
     ("*.p3a", "P3A (Privacy-Preserving Product Analytics) is Brave's way of collecting usage statistics: answers to fixed questions, such as how many tabs you have open, sent without identifiers."),
@@ -193,6 +201,9 @@ const SETTINGS: &[(&str, &str)] = &[
     ("motd-news", "The message of the day is the text shown when you log in on a terminal. On Ubuntu it can include news downloaded from Canonical."),
     ("apport.enabled", "Apport is Ubuntu's crash reporter, which collects reports when programs crash."),
     ("whoopsie.report", "Whoopsie uploads crash reports to Canonical's error tracker."),
+    // ---- Windows
+    ("win.logs.crash-dump", "A crash dump (memory dump) is a copy of what was in memory when Windows itself stopped with a blue screen. It helps find the faulty driver, but it can also contain open documents, passwords and other private data."),
+    ("win.gpo.connectivity-check", "Windows regularly downloads a small file from Microsoft to test whether this computer has internet access. The answer is also used to show the network icon's state."),
 ];
 
 /// What a thing is, for one setting (by its id).
@@ -216,6 +227,11 @@ pub const POLICY_NOTE: &str = "A browser policy is a rule set by the computer's 
 /// What an app or system component is.
 pub fn app(id: &str) -> Option<&'static str> {
     Some(match id {
+        "windows-settings" => "The privacy switches from the Windows Settings app for your account, stored in HKEY_CURRENT_USER. These are the values Settings itself reads and writes.",
+        "windows-policy" => "Group Policy values for Windows privacy under HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies. They apply to every account on this computer and need administrator approval (UAC) to change. A domain policy can override them.",
+        "windows-services" => "Windows services that run in the background, plus network protocols and remote access features. These values are in HKEY_LOCAL_MACHINE and need administrator approval (UAC) to change.",
+        "windows-logs" => "Crash dumps and other records Windows keeps on this computer. A crash dump is a copy of memory at the moment Windows stopped, kept to help find the cause; it can contain whatever was in memory.",
+        "windows-permissions" => "Permission switches: the device-wide switches for every account, and the per-app answers Windows keeps in its consent store for your account (camera, microphone, location, contacts, calendar, email, phone calls and notification access).",
         "kde-plasma" => "Plasma is the KDE desktop: the panel, app launcher, file search, notifications and screen locker, plus settings shared by all KDE apps.",
         "kdeconnect" => "KDE Connect links your phone or another computer with this one over your local network, to share files, the clipboard and notifications, and to use the phone as a remote control.",
         "gnome" => "GNOME is a desktop environment: the top bar, Activities overview, file search, notifications and lock screen.",
@@ -264,7 +280,7 @@ pub fn section(s: Section) -> &'static str {
         Section::Network => "What this computer tells the networks it joins (Wi-Fi, home network, public hotspots), and which services it offers to other devices on them.",
         Section::Browsers => "Each browser profile has its own settings. \"Policies for all users\" are optional rules that lock a setting for everyone on this computer.",
         Section::Applications => "Privacy settings of the other apps installed on this computer.",
-        Section::Permissions => "Permissions you have given apps through the desktop's \"Allow this app to...?\" prompts, such as camera, microphone and location. The desktop remembers your answer; here you can take it back.",
+        Section::Permissions => "Permissions you have given apps, such as camera, microphone and location. On Linux they come from the desktop's \"Allow this app to...?\" prompts; on Windows they are the per-app answers Windows keeps in its consent store.",
         Section::Sandbox => "Flatpak and Snap apps run in a sandbox, a fence that only lets them reach what they were given permission to. These are the permissions each one has. Turning one off only changes it on this computer.",
     }
 }

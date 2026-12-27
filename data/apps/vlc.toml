@@ -6,6 +6,8 @@ desktop = ["vlc", "org.videolan.VLC"]
 binaries = ["vlc"]
 flatpak = "org.videolan.VLC"
 processes = ["vlc"]
+windows_paths = ["/Program Files/VideoLAN/VLC/vlc.exe", "/Program Files (x86)/VideoLAN/VLC/vlc.exe"]
+windows_processes = ["vlc.exe"]
 
 [[setting]]
 id = "metadata-network-access"
@@ -14,6 +16,7 @@ explanation = "VLC looks up the titles of songs and films you play on internet s
 category = "network"
 format = "ini"
 files = ["$XDG_CONFIG_HOME/vlc/vlcrc"]
+files_windows = ["$APPDATA/vlc/vlcrc"]
 group = "core"
 key = "metadata-network-access"
 type = "bool"
@@ -30,6 +33,7 @@ explanation = "VLC keeps a list of files and streams you played, shown in the Me
 category = "history"
 format = "ini"
 files = ["$XDG_CONFIG_HOME/vlc/vlcrc"]
+files_windows = ["$APPDATA/vlc/vlcrc"]
 group = "qt"
 key = "qt-recentplay"
 type = "bool"

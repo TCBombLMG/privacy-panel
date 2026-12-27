@@ -1,5 +1,7 @@
 //! End-to-end test on a fake home and root under build/test-home (never /tmp):
 //! discover apps, read settings, change them, undo, and restore everything.
+//! It uses the Linux desktop files, VLC, Firefox and NetworkManager providers.
+#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
